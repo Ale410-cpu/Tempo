@@ -33,7 +33,7 @@
     return el;
   };
   const project = (id) => state.projects.find((p) => p.id === id) || null;
-  const label = (p) => (p ? p.name + (p.client ? ` · ${p.client}` : '') : 'Senza progetto');
+  const label = C.label;
   const dot = (p) => h('span', { className: 'dot', style: { background: p ? p.color : 'var(--line)' } });
   const today = () => C.dayKey(Date.now());
   const fmtDay = (key, opts) => new Date(C.fromKey(key)).toLocaleDateString('it-IT', opts);
@@ -104,6 +104,13 @@
     d.showModal();
     return d;
   }
+
+  /** Chiede conferma prima di eliminare. Il focus parte da «Annulla», così un Invio di troppo non cancella nulla. */
+  const confirmDelete = (title, lines, action, onConfirm) => dialog(title, (close) => h('form', {
+    onsubmit: (e) => { e.preventDefault(); close(); onConfirm(); }
+  }, h('h2', {}, title), lines.filter(Boolean).map((t) => h('p', { className: 'wrap' }, t)),
+  h('div', { className: 'foot' }, h('span', { className: 'grow' }),
+    h('button', { type: 'button', className: 'btn', onclick: close }, 'Annulla'), h('button', { className: 'btn live' }, action))));
 
   /* ---------- Scelta del progetto ---------- */
 
@@ -176,12 +183,15 @@
 
   /* ---------- Cronometro ---------- */
 
+  function stopTimer() {
+    commit(() => C.stopTimer(state, Date.now()));
+    draft = { projectId: null, desc: '' };
+    renderTimer();
+  }
+
   function toggleTimer() {
-    if (state.timer) {
-      commit(() => C.stopTimer(state, Date.now()));
-      draft = { projectId: null, desc: '' };
-      renderTimer();
-    } else commit(() => C.startTimer(state, draft, Date.now()));
+    if (state.timer) stopTimer();
+    else commit(() => C.startTimer(state, draft, Date.now()));
   }
 
   function renderTimer() {
@@ -289,11 +299,16 @@
       h('label', { className: 'lab' }, 'Fine', ed), h('label', { className: 'lab' }, 'Ora di fine', et)),
     len,
     h('div', { className: 'foot' },
-      entry && h('button', { type: 'button', className: 'btn danger', onclick: () => { close(); removeEntry(entry); } }, 'Elimina'),
+      entry && h('button', { type: 'button', className: 'btn danger', onclick: () => askRemoveEntry(entry, close) }, 'Elimina'),
       h('span', { className: 'grow' }),
       h('button', { type: 'button', className: 'btn', onclick: close }, 'Annulla'),
       h('button', { className: 'btn primary' }, 'Salva'))));
   }
+
+  const askRemoveEntry = (entry, done) => confirmDelete('Eliminare questa voce?', [
+    `${entry.desc || 'Senza descrizione'} · ${label(project(entry.projectId))}`,
+    `${fmtDay(C.dayKey(entry.start), { day: 'numeric', month: 'long', year: 'numeric' })}, durata ${C.clock((entry.end - entry.start) / 1000)}.`
+  ], 'Elimina voce', () => { done(); removeEntry(entry); });
 
   const removeEntry = (entry) => commit(() => { state.entries = state.entries.filter((x) => x.id !== entry.id); }, 'Voce eliminata');
 
@@ -435,11 +450,20 @@
     p && p.imported && h('p', { className: 'note' }, `${C.hours(p.imported.seconds)} importate da «${p.imported.source}» il ${new Date(p.imported.at).toLocaleDateString('it-IT')}.`),
     err,
     h('div', { className: 'foot' },
-      p && h('button', { type: 'button', className: 'btn danger', onclick: () => { close(); removeProject(p); } }, 'Elimina'),
+      p && h('button', { type: 'button', className: 'btn danger', onclick: () => askRemoveProject(p, close) }, 'Elimina'),
       p && h('button', { type: 'button', className: 'btn', onclick: () => { close(); commit(() => { project(p.id).archived = !p.archived; }, p.archived ? 'Progetto ripristinato' : 'Progetto archiviato'); } }, p.archived ? 'Ripristina' : 'Archivia'),
       h('span', { className: 'grow' }),
       h('button', { type: 'button', className: 'btn', onclick: close }, 'Annulla'),
       h('button', { className: 'btn primary' }, 'Salva'))));
+  }
+
+  function askRemoveProject(p, done) {
+    const n = state.entries.filter((e) => e.projectId === p.id).length;
+    confirmDelete('Eliminare questo progetto?', [
+      label(p),
+      n > 0 && `${plural(n, 'voce resterà', 'voci resteranno')} nel registro senza progetto.`,
+      p.imported && `Le ore importate da Clockify (${C.hours(p.imported.seconds)}) andranno perse.`
+    ], 'Elimina progetto', () => { done(); removeProject(p); });
   }
 
   function removeProject(p) {
@@ -549,7 +573,7 @@
     const total = list.reduce((s, i) => s + i.x.all, 0);
     const max = Math.max(1, ...list.map((i) => i.x.all));
     return [
-      h('div', { className: 'totals' }, h('div', {}, h('b', { className: 'num', id: 'report-total' }, C.hours(total)),
+      h('div', { className: 'totals' }, h('div', {}, h('b', { className: 'num', id: 'report-total' }, C.hoursMinutes(total)),
         h('span', { className: 'muted' }, all ? 'in totale' : `dal ${fmtDay(from, { day: 'numeric', month: 'long' })} al ${fmtDay(to, { day: 'numeric', month: 'long', year: 'numeric' })}`))),
       importedTotal > 0 && h('p', { className: 'note' }, all
         ? `Comprende ${C.hours(importedTotal)} importate da Clockify. Il file riporta solo i totali, senza date: per questo non compaiono nel grafico nel tempo.`
@@ -662,6 +686,14 @@
     $('#main').scrollTop = top;
     renderTimer();
   }
+
+  // Dalla barra dei menu. Funziona anche con una finestra di dialogo aperta, che resta com'è.
+  window.trayCommand = (name) => {
+    if (!canSave) return;
+    const last = C.lastEntry(state);
+    if (name === 'stop' && state.timer) stopTimer();
+    if (name === 'resume' && !state.timer && last) commit(() => C.startTimer(state, last, Date.now()));
+  };
 
   window.menuCommand = (name) => {
     if (!canSave || $('dialog[open]')) return;

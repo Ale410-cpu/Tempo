@@ -11,6 +11,7 @@ npm run dist      # crea dist/mac-arm64/Tempo.app
 ```
 
 - **Registro**: cronometro (continua anche ad app chiusa), voci aggiunte a mano, «Riprendi».
+- **Barra dei menu**: mostra il tempo che scorre; da lì si ferma il cronometro o si riavvia l'ultimo, anche a finestra chiusa.
 - **Progetti**: ricerca, cliente, colore, stima, archivio.
 - **Report**: settimana, mese, anno, periodo a scelta o «Sempre»; esportazione delle voci in CSV.
 - **Dati**: importazione, backup e ripristino.

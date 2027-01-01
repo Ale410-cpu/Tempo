@@ -95,3 +95,17 @@ test('i dati salvati si rileggono uguali; quelli non validi vengono rifiutati', 
 test('CSV esportato: virgolette e formule neutralizzate', () => {
   assert.equal(C.toCSV([['a"b', '=1+1']]), '\uFEFF"a""b","\'=1+1"\r\n');
 });
+
+test('hoursMinutes: ore e minuti arrotondati al minuto', () => {
+  assert.equal(C.hoursMinutes(0), '0 h 00 min');
+  assert.equal(C.hoursMinutes(5400), '1 h 30 min');
+  assert.equal(C.hoursMinutes(3599), '1 h 00 min');
+  assert.equal(C.hoursMinutes(1234 * 3600 + 300), '1.234 h 05 min');
+});
+
+test('lastEntry: la voce finita per ultima, non l’ultima inserita', () => {
+  const s = C.emptyState();
+  assert.equal(C.lastEntry(s), null);
+  s.entries.push({ id: 'a', end: 300 }, { id: 'b', end: 500 }, { id: 'c', end: 100 });
+  assert.equal(C.lastEntry(s).id, 'b');
+});

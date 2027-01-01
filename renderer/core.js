@@ -96,6 +96,7 @@
     return /^\d+(\.\d+)?$/.test(s) ? Math.round(Number(s) * 3600) : NaN;
   }
 
+  const label = (p) => (p ? p.name + (p.client ? ` · ${p.client}` : '') : 'Senza progetto');
   const tidy = (s) => str(s).normalize('NFC').trim().replace(/\s+/g, ' ');
   const keyOf = (name, client) => JSON.stringify([tidy(name).toLowerCase(), tidy(client).toLowerCase()]);
 
@@ -176,6 +177,9 @@
     state.timer = { projectId, desc, start: now };
   }
 
+  /** La voce terminata più di recente: quella da riprendere. Le voci a mano non sono in ordine. */
+  const lastEntry = (state) => state.entries.reduce((a, b) => (a && a.end >= b.end ? a : b), null);
+
   /* ---------- Date e riepiloghi (sempre ora locale) ---------- */
 
   const pad = (n) => String(n).padStart(2, '0');
@@ -232,6 +236,8 @@
 
   const clock = (sec) => { const s = Math.max(0, Math.floor(sec)); return `${Math.floor(s / 3600)}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`; };
   const hours = (sec) => `${(sec / 3600).toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: 'always' })} h`;
+  /** Ore e minuti, arrotondati al minuto: «1.234 h 05 min». */
+  const hoursMinutes = (sec) => { const m = Math.round(sec / 60); return `${Math.floor(m / 60).toLocaleString('it-IT', { useGrouping: 'always' })} h ${pad(m % 60)} min`; };
 
   function toCSV(rows) {
     const cell = (v) => {
@@ -244,6 +250,6 @@
 
   return {
     COLORS, uid, emptyState, parseState, parseCSV, parseHours, tidy, keyOf, readClockify, findMatch, applyImport,
-    startTimer, stopTimer, dayKey, timeKey, fromKey, addDays, weekStart, splitByDay, summarize, buckets, clock, hours, toCSV
+    label, startTimer, stopTimer, lastEntry, dayKey, timeKey, fromKey, addDays, weekStart, splitByDay, summarize, buckets, clock, hours, hoursMinutes, toCSV
   };
 });

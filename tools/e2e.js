@@ -33,7 +33,14 @@ let child;
 async function launch() {
   const args = [`--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`];
   child = process.env.APP_BIN ? spawn(process.env.APP_BIN, args, { stdio: 'ignore' })
-    : spawn(require('electron'), ['tools/e2e-main.js', ...args], { cwd: ROOT, stdio: 'ignore', env: { ...process.env, DOWNLOADS: profile } });
+    : spawn(require('electron'), ['tools/e2e-main.js', ...args], { cwd: ROOT, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], env: { ...process.env, DOWNLOADS: profile } });
+  return connect();
+}
+
+/** Legge il menu nella barra dei menu; con `click` sceglie prima quel comando. */
+const tray = (click = '') => new Promise((ok) => { child.once('message', ok); child.send(click); });
+
+async function connect() {
   const page = await until('avvio', async () =>
     (await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json()).find((t) => t.type === 'page' && t.url.endsWith('index.html')), 45000);
   const ws = new WebSocket(page.webSocketDebuggerUrl);
@@ -169,10 +176,64 @@ async function main() {
   assert.equal(disk().entries[1].projectId, disk().projects[0].id);
   await a.js(`document.querySelector('.entry .open').click()`);
   await a.click('Elimina', 'dialog');
+  // Serve la conferma: annullando si torna alla modifica e non cambia nulla.
+  assert.equal(await a.js(`document.activeElement.innerText`), 'Annulla');
+  await a.shot('conferma-voce', 'light');
+  await a.click('Annulla', 'dialog:last-of-type');
+  await until('ritorno alla modifica', () => a.js(`document.querySelectorAll('dialog').length === 1`));
+  assert.equal(disk().entries.length, 2);
+  await a.click('Elimina', 'dialog');
+  await a.click('Elimina voce', 'dialog');
   await until('eliminazione', () => disk().entries.length === 1);
   await a.click('Annulla', '#toast');
   await until('ripristino voce', () => disk().entries.length === 2);
   console.log('voci: ok');
+
+  // Barra dei menu: con la finestra aperta, con un dialogo aperto, a finestra chiusa.
+  if (!process.env.APP_BIN) {
+    const entries = () => disk().entries;
+    const latest = entries().reduce((x, y) => (y.end > x.end ? y : x));
+    let m = await tray();
+    assert.equal(m.title, '');
+    assert.ok(m.labels[1].startsWith('Avvia «'), m.labels.join());
+    await tray('Avvia');
+    await until('avvio dalla barra', () => disk().timer);
+    assert.deepEqual([disk().timer.desc, disk().timer.projectId], [latest.desc, latest.projectId]);
+    await until('tempo nella barra', async () => (await tray()).title === '0:00:02');
+    assert.equal(await a.text('#toggle'), 'Ferma');
+    await a.click('Aggiungi voce');
+    await tray('Ferma');
+    await until('arresto dalla barra', () => !disk().timer && entries().length === 3);
+    assert.equal(await a.js(`document.querySelectorAll('dialog[open]').length`), 1);
+    assert.equal(await a.text('#toggle'), 'Avvia');
+    assert.equal((await tray()).title, '');
+    await a.click('Annulla', 'dialog');
+    assert.deepEqual(a.errors, []);
+
+    a.js('window.close()').catch(() => {});
+    await until('finestra chiusa', async () => !(await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json()).some((t) => t.type === 'page'));
+    await tray('Avvia');
+    await until('avvio a finestra chiusa', () => disk().timer);
+    await until('tempo a finestra chiusa', async () => (await tray()).title === '0:00:02');
+    await tray('Ferma');
+    await until('arresto a finestra chiusa', () => !disk().timer && entries().length === 4);
+    await tray('Avvia');
+    await until('nuovo avvio', () => disk().timer);
+    await tray('Apri Tempo');
+    a = await connect();
+    await until('cronometro nella finestra riaperta', async () => (await a.text('#toggle')) === 'Ferma');
+    await tray('Ferma');
+    await until('arresto finale', () => !disk().timer && entries().length === 5);
+    // Si tolgono le tre voci di prova.
+    for (let n = 4; n >= 2; n--) {
+      await a.js(`document.querySelector('.entry .open').click()`);
+      await a.click('Elimina', 'dialog');
+      await a.click('Elimina voce', 'dialog');
+      await until('voce di prova tolta', () => entries().length === n);
+      await until('finestre chiuse', () => a.js(`!document.querySelector('dialog')`));
+    }
+    console.log('barra dei menu: ok');
+  }
 
   // Dati più ricchi per guardare i grafici.
   await a.click('Ferma', '#timer').catch(() => {});
@@ -193,9 +254,28 @@ async function main() {
   await a.shot('registro', 'light'); await a.shot('registro', 'dark');
   await a.click('Progetti', '#nav');
   await a.shot('progetti', 'light'); await a.shot('progetti', 'dark');
+  // Eliminazione di un progetto con voci e ore importate: annullata, confermata, ripristinata.
+  const before = disk(), victim = before.projects.find((p) => p.imported && !p.archived && before.entries.some((e) => e.projectId === p.id));
+  await a.js(`[...document.querySelectorAll('#projects .name')].find((b) => b.innerText.includes(${JSON.stringify(victim.name)})).click()`);
+  await a.click('Elimina', 'dialog');
+  const ask = await a.text('dialog:last-of-type');
+  assert.ok(ask.includes(victim.name) && ask.includes('senza progetto') && ask.includes('andranno perse'), ask);
+  await a.shot('conferma-progetto', 'light'); await a.shot('conferma-progetto', 'dark');
+  await a.click('Annulla', 'dialog:last-of-type');
+  await until('ritorno al progetto', () => a.js(`document.querySelectorAll('dialog').length === 1`));
+  assert.equal(disk().projects.length, before.projects.length);
+  await a.click('Elimina', 'dialog');
+  await a.click('Elimina progetto', 'dialog');
+  await until('progetto eliminato', () => disk().projects.length === before.projects.length - 1);
+  assert.equal(await a.js(`document.querySelectorAll('dialog[open]').length`), 0);
+  await until('finestre chiuse', () => a.js(`!document.querySelector('dialog')`));
+  await a.click('Annulla', '#toast');
+  await until('progetto ripristinato', () => disk().projects.length === before.projects.length);
+  assert.deepEqual(disk().entries, before.entries);
+  console.log('eliminazione con conferma: ok');
   await a.click('Report', '#nav');
   for (const r of ['Settimana', 'Mese', 'Anno', 'Periodo', 'Sempre']) await a.click(r, '.seg');
-  const expected = await a.js(`(() => { const s = ${JSON.stringify(s)}; return Core.hours(s.projects.reduce((t, p) => t + (p.imported?.seconds || 0), 0) + s.entries.reduce((t, e) => t + (e.end - e.start) / 1000, 0)); })()`);
+  const expected = await a.js(`(() => { const s = ${JSON.stringify(s)}; return Core.hoursMinutes(s.projects.reduce((t, p) => t + (p.imported?.seconds || 0), 0) + s.entries.reduce((t, e) => t + (e.end - e.start) / 1000, 0)); })()`);
   assert.equal(await a.text('#report-total'), expected);
   await a.click('Periodo', '.seg');
   await a.js(`document.querySelector('input[aria-label="Dal giorno"]').focus()`);

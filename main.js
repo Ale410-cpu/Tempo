@@ -1,10 +1,12 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, shell, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, Menu, Tray, dialog } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const Core = require('./renderer/core.js');
 
 let win = null;
+let tray = null;
+let current = Core.emptyState(); // copia dell'ultimo stato letto o salvato, per la barra dei menu
 const dataFile = () => path.join(app.getPath('userData'), 'tempo-dati.json');
 
 /* ---------- Dati su disco (unica fonte di verità) ---------- */
@@ -51,9 +53,19 @@ function writeData(text) {
   }
 }
 
-ipcMain.handle('data:read', readData);
-ipcMain.handle('data:write', (_e, text) => writeData(text));
-ipcMain.on('data:write-sync', (e, text) => { e.returnValue = writeData(text); });
+function setCurrent(state) {
+  current = state;
+  updateTray();
+}
+
+ipcMain.handle('data:read', () => {
+  const r = readData();
+  setCurrent(r.state || Core.emptyState());
+  return r;
+});
+// Lo stato mostrato segue la finestra anche se il salvataggio non riesce: l'errore lo segnala lei.
+ipcMain.handle('data:write', (_e, text) => { setCurrent(JSON.parse(text)); return writeData(text); });
+ipcMain.on('data:write-sync', (e, text) => { setCurrent(JSON.parse(text)); e.returnValue = writeData(text); });
 ipcMain.handle('data:folder', () => shell.openPath(app.getPath('userData')));
 
 /* ---------- Finestra e menu ---------- */
@@ -78,6 +90,13 @@ function createWindow() {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.on('closed', () => { win = null; });
+}
+
+function showWindow() {
+  if (!win) return createWindow();
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
 }
 
 // "true" = gesto utente: senza, il selettore di file verrebbe bloccato.
@@ -118,17 +137,69 @@ function buildMenu() {
   ]));
 }
 
+/* ---------- Barra dei menu ---------- */
+
+/** Finché la finestra esiste i dati li modifica solo lei; da chiusa, ci pensa il processo principale. */
+function trayCommand(name) {
+  if (win) {
+    win.webContents.executeJavaScript(`window.trayCommand(${JSON.stringify(name)})`).catch(() => {});
+    return;
+  }
+  const state = structuredClone(current);
+  const last = Core.lastEntry(state);
+  if (name === 'stop' && state.timer) Core.stopTimer(state, Date.now());
+  else if (name === 'resume' && !state.timer && last) Core.startTimer(state, last, Date.now());
+  else return;
+  const r = writeData(JSON.stringify(state));
+  if (r.ok) setCurrent(state);
+  else dialog.showErrorBox('Salvataggio non riuscito', r.message);
+}
+
+function trayLabel({ desc, projectId }) {
+  const name = Core.label(current.projects.find((p) => p.id === projectId));
+  const text = Core.tidy(desc) ? `${Core.tidy(desc)} – ${name}` : name;
+  const chars = [...text];
+  return (chars.length > 50 ? `${chars.slice(0, 49).join('')}…` : text).replace(/&/g, '&&'); // nei menu «&» va raddoppiata
+}
+
+function tickTray() {
+  const t = current.timer;
+  tray.setTitle(t ? Core.clock((Date.now() - t.start) / 1000) : '', { fontType: 'monospacedDigit' });
+}
+
+function updateTray() {
+  if (!tray) return;
+  const t = current.timer, last = Core.lastEntry(current);
+  tray.setContextMenu(Menu.buildFromTemplate([
+    ...(t ? [
+      { label: trayLabel(t), enabled: false },
+      { label: 'Ferma', click: () => trayCommand('stop') }
+    ] : last ? [
+      { label: 'Ultimo timer', enabled: false },
+      { label: `Avvia «${trayLabel(last)}»`, click: () => trayCommand('resume') }
+    ] : [{ label: 'Nessun timer da riprendere', enabled: false }]),
+    { type: 'separator' },
+    { label: 'Apri Tempo', click: showWindow },
+    { label: 'Esci da Tempo', click: () => app.quit() }
+  ]));
+  tickTray();
+}
+
+function createTray() {
+  tray = new Tray(path.join(__dirname, 'renderer', 'trayTemplate.png'));
+  tray.setToolTip('Tempo');
+  updateTray();
+  setInterval(tickTray, 1000);
+}
+
 // Una sola istanza: due processi si sovrascriverebbero i dati a vicenda.
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    if (!win) return createWindow();
-    if (win.isMinimized()) win.restore();
-    win.focus();
-  });
+  app.on('second-instance', showWindow);
   app.whenReady().then(() => {
     buildMenu();
+    createTray();
     createWindow();
     app.on('activate', () => { if (!win) createWindow(); });
   });
