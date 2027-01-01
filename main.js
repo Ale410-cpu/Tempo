@@ -1,0 +1,136 @@
+'use strict';
+const { app, BrowserWindow, ipcMain, shell, Menu } = require('electron');
+const path = require('node:path');
+const fs = require('node:fs');
+const Core = require('./renderer/core.js');
+
+let win = null;
+const dataFile = () => path.join(app.getPath('userData'), 'tempo-dati.json');
+
+/* ---------- Dati su disco (unica fonte di verità) ---------- */
+
+function readData() {
+  const file = dataFile();
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    return err.code === 'ENOENT' ? { status: 'missing' } : { status: 'error', message: err.message };
+  }
+  try {
+    return { status: 'ok', state: Core.parseState(text) };
+  } catch (err) {
+    if (err.code === 'NEWER') return { status: 'error', message: err.message };
+    // File illeggibile: lo si mette da parte, mai sovrascritto.
+    const kept = file.replace(/\.json$/, `.danneggiato-${Date.now()}.json`);
+    try {
+      fs.renameSync(file, kept);
+    } catch (e) {
+      return { status: 'error', message: e.message };
+    }
+    return { status: 'corrupt', kept };
+  }
+}
+
+function writeData(text) {
+  const file = dataFile();
+  const tmp = `${file}.tmp`;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const fd = fs.openSync(tmp, 'w');
+    try {
+      fs.writeFileSync(fd, text, 'utf8');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, file);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, message: err.message };
+  }
+}
+
+ipcMain.handle('data:read', readData);
+ipcMain.handle('data:write', (_e, text) => writeData(text));
+ipcMain.on('data:write-sync', (e, text) => { e.returnValue = writeData(text); });
+ipcMain.handle('data:folder', () => shell.openPath(app.getPath('userData')));
+
+/* ---------- Finestra e menu ---------- */
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1180,
+    height: 800,
+    minWidth: 820,
+    minHeight: 560,
+    title: 'Tempo',
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  });
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  win.once('ready-to-show', () => win.show());
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.on('closed', () => { win = null; });
+}
+
+// "true" = gesto utente: senza, il selettore di file verrebbe bloccato.
+const command = (name) => () => {
+  if (win) win.webContents.executeJavaScript(`window.menuCommand(${JSON.stringify(name)})`, true).catch(() => {});
+  else createWindow();
+};
+
+function buildMenu() {
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    ...(process.platform === 'darwin' ? [{ role: 'appMenu' }] : []),
+    {
+      label: 'File',
+      submenu: [
+        { label: 'Avvia o ferma il cronometro', accelerator: 'CmdOrCtrl+Return', click: command('toggle') },
+        { label: 'Nuova voce…', accelerator: 'CmdOrCtrl+N', click: command('new-entry') },
+        { type: 'separator' },
+        { label: 'Importa CSV di Clockify…', accelerator: 'CmdOrCtrl+I', click: command('import') },
+        { label: 'Salva backup…', accelerator: 'CmdOrCtrl+S', click: command('backup') },
+        { type: 'separator' },
+        { role: process.platform === 'darwin' ? 'close' : 'quit' }
+      ]
+    },
+    { role: 'editMenu' },
+    {
+      label: 'Vista',
+      submenu: [
+        { label: 'Registro', accelerator: 'CmdOrCtrl+1', click: command('view:log') },
+        { label: 'Progetti', accelerator: 'CmdOrCtrl+2', click: command('view:projects') },
+        { label: 'Report', accelerator: 'CmdOrCtrl+3', click: command('view:report') },
+        { label: 'Dati', accelerator: 'CmdOrCtrl+4', click: command('view:data') },
+        { type: 'separator' },
+        { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' },
+        { role: 'togglefullscreen' }, { role: 'toggleDevTools' }
+      ]
+    },
+    { role: 'windowMenu' }
+  ]));
+}
+
+// Una sola istanza: due processi si sovrascriverebbero i dati a vicenda.
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!win) return createWindow();
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  });
+  app.whenReady().then(() => {
+    buildMenu();
+    createWindow();
+    app.on('activate', () => { if (!win) createWindow(); });
+  });
+  app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+}

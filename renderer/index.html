@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tempo</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="alert" role="alert" hidden></div>
+<header id="timer" aria-label="Cronometro"></header>
+<div id="body">
+  <nav id="nav" aria-label="Sezioni"></nav>
+  <main id="main" tabindex="-1"></main>
+</div>
+<div id="toast" role="status" hidden></div>
+<div id="tip" hidden></div>
+<div id="drop" hidden><p>Rilascia qui il CSV di Clockify</p></div>
+<input type="file" id="csv-file" accept=".csv,text/csv" hidden>
+<input type="file" id="json-file" accept=".json,application/json" hidden>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
