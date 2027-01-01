@@ -8,3 +8,12 @@ contextBridge.exposeInMainWorld('disk', {
   writeNow: (text) => ipcRenderer.sendSync('data:write-sync', text),
   showFolder: () => ipcRenderer.invoke('data:folder')
 });
+
+contextBridge.exposeInMainWorld('updates', {
+  version: () => ipcRenderer.invoke('update:version'),
+  check: () => ipcRenderer.invoke('update:check'),
+  install: () => ipcRenderer.invoke('update:install'),
+  cancel: () => ipcRenderer.send('update:cancel'),
+  openPage: () => ipcRenderer.invoke('update:page'),
+  onProgress: (fn) => { ipcRenderer.on('update:progress', (_e, done, total) => fn(done, total)); }
+});

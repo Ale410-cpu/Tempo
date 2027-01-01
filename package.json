@@ -8,7 +8,7 @@
     "start": "electron .",
     "test": "node --test test/*.test.js",
     "test:e2e": "node tools/e2e.js",
-    "dist": "electron-builder --mac --dir"
+    "dist": "electron-builder --mac --publish never"
   },
   "build": {
     "appId": "com.tempo.ore",
@@ -16,13 +16,24 @@
     "files": [
       "main.js",
       "preload.js",
+      "updater.js",
       "renderer/**/*"
     ],
     "mac": {
       "category": "public.app-category.productivity",
       "icon": "build/icon.icns",
       "identity": "-",
-      "hardenedRuntime": false
+      "hardenedRuntime": false,
+      "artifactName": "Tempo-${version}-${arch}.${ext}",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ]
     }
   },
   "devDependencies": {

@@ -1,8 +1,10 @@
 /* Avvio per i test: salva i download in DOWNLOADS senza aprire la finestra di sistema
  * e permette di leggere e cliccare il menu nella barra dei menu, che DevTools non vede. */
 'use strict';
-const { app, session, Tray } = require('electron');
+const { app, session, Tray, net } = require('electron');
 const path = require('node:path');
+// Niente rete nei test: le release sono quelle in RELEASES.
+net.fetch = async () => new Response(process.env.RELEASES || '[]');
 app.whenReady().then(() => session.defaultSession.on('will-download', (_e, item) => {
   item.setSavePath(path.join(process.env.DOWNLOADS, item.getFilename()));
 }));

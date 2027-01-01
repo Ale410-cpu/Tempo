@@ -652,6 +652,63 @@
     h('div', { className: 'foot' }, h('span', { className: 'grow' }), h('button', { type: 'button', className: 'btn', onclick: close }, 'Annulla'), h('button', { className: 'btn primary' }, 'Sostituisci i dati'))));
   }
 
+  /* ---------- Aggiornamenti ---------- */
+
+  const appVersion = await window.updates.version();
+  // Preferenze di questo computer: restano fuori dai dati e dai backup.
+  const autoUpdate = () => localStorage.getItem('aggiornamenti') !== 'no';
+  let onProgress = () => {};
+  window.updates.onProgress((done, total) => onProgress(done, total));
+
+  async function checkUpdates(manual) {
+    if (!manual && !autoUpdate()) return;
+    const r = await window.updates.check();
+    if (r.status === 'available') {
+      if (!manual && localStorage.getItem('versione-saltata') === r.version) return;
+      // Mai sopra un'altra finestra di dialogo: si riprova poco dopo.
+      if ($('dialog[open]')) { if (!manual) setTimeout(checkUpdates, 60e3); return; }
+      updateDialog(r);
+    } else if (manual) {
+      toast(r.status === 'none' ? `Hai già l’ultima versione (${appVersion}).` : `Controllo non riuscito. ${r.message}`);
+    }
+  }
+
+  function updateDialog(r) {
+    const mb = (n) => `${(n / 1e6).toLocaleString('it-IT', { maximumFractionDigits: 0 })} MB`;
+    let busy = false;
+    const d = dialog('Aggiornamento disponibile', (close) => {
+      const form = h('form', { onsubmit: (e) => { e.preventDefault(); install(); } });
+      const foot = (...kids) => h('div', { className: 'foot' }, kids);
+      const title = h('h2', {}, `Tempo ${r.version} è disponibile`);
+      const button = (text, onclick) => h('button', { type: 'button', className: 'btn', onclick }, text);
+      form.append(title,
+        h('p', { className: 'muted' }, `Hai la versione ${appVersion}. Pubblicata il ${new Date(r.date).toLocaleDateString('it-IT')}, ${mb(r.size)}.`),
+        r.notes.trim() ? h('div', { className: 'note wrap notes' }, r.notes.trim()) : '',
+        h('p', {}, 'Tempo si chiuderà e si riaprirà da solo. I dati e il cronometro in corso non cambiano.'),
+        foot(button('Salta questa versione', () => { localStorage.setItem('versione-saltata', r.version); close(); }),
+          h('span', { className: 'grow' }), button('Più tardi', close), h('button', { className: 'btn primary' }, 'Installa ora')));
+
+      async function install() {
+        busy = true;
+        const bar = h('progress', { max: 1, value: 0, 'aria-label': 'Scaricamento' });
+        const text = h('p', { className: 'muted num' }, 'Scaricamento…');
+        onProgress = (done, total) => {
+          bar.value = done / total;
+          text.textContent = done < total ? `${mb(done)} di ${mb(total)}` : 'Verifica del file…';
+        };
+        form.replaceChildren(title, bar, text, foot(h('span', { className: 'grow' }), button('Annulla', close)));
+        const res = await window.updates.install();
+        busy = false;
+        if (res.ok) { text.textContent = 'Riavvio…'; return; }
+        if (res.cancelled) return;
+        form.replaceChildren(h('h2', {}, 'Aggiornamento non riuscito'), h('p', { className: 'wrap' }, res.message),
+          foot(button('Apri la release su GitHub', () => window.updates.openPage()), h('span', { className: 'grow' }), button('Chiudi', close)));
+      }
+      return form;
+    });
+    d.addEventListener('close', () => { if (busy) window.updates.cancel(); });
+  }
+
   function viewData() {
     const block = (title, text, ...btns) => h('section', { className: 'panel pad', style: { display: 'grid', gap: '10px' } },
       h('h2', {}, title), h('p', { className: 'muted', style: { maxWidth: '68ch' } }, text), h('div', { className: 'row' }, btns));
@@ -661,8 +718,11 @@
         h('button', { className: 'btn primary', onclick: pickCSV }, 'Scegli il file CSV')),
       block('Backup', 'Un file JSON con progetti, voci e cronometro. Ripristinarlo sostituisce tutti i dati attuali.',
         h('button', { className: 'btn', onclick: backup }, 'Salva backup'), h('button', { className: 'btn', onclick: () => $('#json-file').click() }, 'Ripristina backup')),
-      block('Dove sono i dati', 'Tutto resta su questo computer, in un solo file. Nessun account e nessuna connessione.',
-        h('button', { className: 'btn', onclick: () => window.disk.showFolder() }, 'Apri la cartella dei dati'))
+      block('Dove sono i dati', 'Tutto resta su questo computer, in un solo file. Nessun account: l’app si collega a Internet solo per cercare e scaricare gli aggiornamenti.',
+        h('button', { className: 'btn', onclick: () => window.disk.showFolder() }, 'Apri la cartella dei dati')),
+      block('Aggiornamenti', `Hai la versione ${appVersion}. Le nuove versioni vengono cercate su GitHub e installate solo se lo confermi.`,
+        h('button', { className: 'btn', onclick: () => checkUpdates(true) }, 'Controlla ora'),
+        h('label', { className: 'row' }, h('input', { type: 'checkbox', id: 'auto-update', checked: autoUpdate(), onchange: (e) => localStorage.setItem('aggiornamenti', e.target.checked ? 'si' : 'no') }), 'Controlla da solo'))
     ];
   }
 
@@ -715,4 +775,6 @@
   canSave = true;
   render();
   if (loaded.status === 'corrupt') alertBar(`Il file dei dati era danneggiato. Ne è stata conservata una copia in ${loaded.kept}. Puoi ripristinare un backup da Dati.`);
+  setTimeout(checkUpdates, 1500);
+  setInterval(checkUpdates, 6 * 3600e3); // l'app resta aperta nella barra dei menu anche per giorni
 })();

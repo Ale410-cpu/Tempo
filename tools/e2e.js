@@ -31,7 +31,7 @@ async function until(what, fn, ms = 20000) {
 
 let child;
 async function launch() {
-  const args = [`--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`];
+  const args = [`--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`, '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'];
   child = process.env.APP_BIN ? spawn(process.env.APP_BIN, args, { stdio: 'ignore' })
     : spawn(require('electron'), ['tools/e2e-main.js', ...args], { cwd: ROOT, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], env: { ...process.env, DOWNLOADS: profile } });
   return connect();
@@ -301,6 +301,33 @@ async function main() {
   assert.deepEqual(a.errors, []);
   await a.quit();
   console.log('report e backup: ok');
+
+  // Aggiornamento proposto, saltato, richiesto a mano; in sviluppo l'installazione si ferma con un errore.
+  if (!process.env.APP_BIN) {
+    process.env.RELEASES = JSON.stringify([{
+      tag_name: 'v99.0.0', body: '<b>Novità</b>', published_at: '2027-01-01T10:00:00Z',
+      assets: [{ name: `Tempo-99.0.0-${process.arch}.dmg`, size: 12e7, browser_download_url: 'https://github.com/Ale410-cpu/Tempo/releases/download/v99.0.0/x.dmg' }]
+    }]);
+    a = await launch();
+    await until('proposta di aggiornamento', async () => (await a.text('dialog')).includes('Tempo 99.0.0 è disponibile'));
+    assert.ok((await a.text('dialog')).includes('<b>Novità</b>'));
+    await a.shot('aggiornamento', 'light'); await a.shot('aggiornamento', 'dark');
+    await a.click('Salta questa versione', 'dialog');
+    await a.quit();
+    a = await launch();
+    await sleep(3000);
+    assert.equal(await a.js(`document.querySelectorAll('dialog').length`), 0);
+    await a.click('Dati', '#nav');
+    await a.click('Controlla ora');
+    await until('proposta richiesta a mano', () => a.text('dialog'));
+    await a.click('Installa ora', 'dialog');
+    await until('errore di installazione', async () => (await a.text('dialog')).includes('In sviluppo'));
+    await a.click('Chiudi', 'dialog');
+    assert.deepEqual(a.errors, []);
+    await a.quit();
+    delete process.env.RELEASES;
+    console.log('aggiornamenti: ok');
+  }
 
   // File danneggiato: messo da parte, non sovrascritto.
   fs.writeFileSync(file, '{rotto');

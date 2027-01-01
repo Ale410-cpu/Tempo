@@ -1,8 +1,10 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, shell, Menu, Tray, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, Menu, Tray, dialog, net } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const Core = require('./renderer/core.js');
+const Updater = require('./updater.js');
+const { version } = require('./package.json');
 
 let win = null;
 let tray = null;
@@ -67,6 +69,49 @@ ipcMain.handle('data:read', () => {
 ipcMain.handle('data:write', (_e, text) => { setCurrent(JSON.parse(text)); return writeData(text); });
 ipcMain.on('data:write-sync', (e, text) => { setCurrent(JSON.parse(text)); e.returnValue = writeData(text); });
 ipcMain.handle('data:folder', () => shell.openPath(app.getPath('userData')));
+
+/* ---------- Aggiornamenti ---------- */
+
+let release = null;    // l'ultima trovata: la finestra può solo chiedere di installare questa
+let installing = null; // AbortController dell'installazione in corso
+const fetchUrl = (...args) => net.fetch(...args);
+
+ipcMain.handle('update:version', () => version);
+ipcMain.handle('update:check', async () => {
+  if (installing) return { status: 'error', message: 'Un aggiornamento è già in corso.' };
+  try {
+    release = await Updater.check({ fetch: fetchUrl, current: version, arch: process.arch });
+  } catch (err) {
+    const offline = /^net::|timeout/i.test(err.message);
+    return { status: 'error', message: offline ? 'GitHub non è raggiungibile. Controlla la connessione.' : err.message };
+  }
+  if (!release) return { status: 'none' };
+  const { version: latest, notes, date, asset } = release;
+  return { status: 'available', version: latest, notes, date, size: asset.size };
+});
+ipcMain.handle('update:install', async (e) => {
+  if (!release || installing) return { ok: false, message: 'Nessun aggiornamento da installare.' };
+  const ctl = installing = new AbortController();
+  const page = e.sender;
+  const abort = () => ctl.abort();
+  page.once('destroyed', abort); // finestra chiusa: niente riavvii a sorpresa
+  try {
+    await Updater.install({
+      fetch: fetchUrl, release, exe: app.getPath('exe'), packaged: app.isPackaged, temp: app.getPath('temp'), pid: process.pid,
+      signal: ctl.signal, onProgress: (done, total) => { if (!page.isDestroyed()) page.send('update:progress', done, total); }
+    });
+    // Non app.exit(): chiudendosi, la finestra salva le ultime modifiche.
+    setImmediate(() => app.quit());
+    return { ok: true };
+  } catch (err) {
+    installing = null;
+    return { ok: false, cancelled: ctl.signal.aborted, message: err.message };
+  } finally {
+    if (!page.isDestroyed()) page.off('destroyed', abort);
+  }
+});
+ipcMain.on('update:cancel', () => installing?.abort());
+ipcMain.handle('update:page', () => shell.openExternal(release ? release.page : `https://github.com/${Updater.REPO}/releases`));
 
 /* ---------- Finestra e menu ---------- */
 
